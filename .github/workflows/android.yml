@@ -1,106 +1,96 @@
-
-name: Build AURIX Android APK
+name: Build AURIX APK
 
 on:
   workflow_dispatch:
   push:
     branches:
       - main
-
-permissions:
-  contents: read
+      - master
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: 20
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
 
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: 17
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
-          accept-android-sdk-licenses: true
 
       - name: Create React Native project
-        working-directory: mobile
         run: |
-          npx --yes @react-native-community/cli@latest init AurixNative --version 0.81.5 --skip-install
-          cp -R AurixNative/android ./android
-          cp AurixNative/package.json ./package.json
-          cp AurixNative/index.js ./index.js
-          cp AurixNative/app.json ./app.json
-          cp AurixNative/babel.config.js ./babel.config.js
-          cp AurixNative/metro.config.js ./metro.config.js
-          rm -rf AurixNative
+          npx @react-native-community/cli@latest init AurixNative \
+            --version 0.81.5 \
+            --skip-install
+
+          mkdir -p mobile
+
+          cp -R AurixNative/android mobile/
+          cp AurixNative/package.json mobile/
+          cp AurixNative/babel.config.js mobile/
+          cp AurixNative/metro.config.js mobile/
+          cp AurixNative/tsconfig.json mobile/ 2>/dev/null || true
+
+      - name: Copy AURIX source files
+        run: |
+          if [ -f App.js ]; then
+            cp App.js mobile/App.js
+          fi
+
+          if [ -d src ]; then
+            cp -R src mobile/
+          fi
 
       - name: Install dependencies
         working-directory: mobile
         run: |
           npm install --no-audit --no-fund
-          npm install --no-audit --no-fund \
+          npm install --save \
             @react-navigation/native \
             @react-navigation/bottom-tabs \
             react-native-safe-area-context \
             react-native-screens@4.19.0 \
             react-native-track-player@4.1.2 \
-            axios
+            axios \
+            --no-audit --no-fund
 
-      - name: Fix Track Player Kotlin
-        working-directory: mobile
+      - name: Inspect Track Player Kotlin
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
+          FILE=$(find mobile/node_modules -name MusicModule.kt | head -n 1)
 
-          p = Path("node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/module/MusicModule.kt")
-          s = p.read_text()
+          if [ -n "$FILE" ]; then
+            echo "Found: $FILE"
+            grep -n -C 4 "originalItem" "$FILE" || true
+            grep -n -C 3 "Bundle" "$FILE" || true
+          else
+            echo "MusicModule.kt not found"
+          fi
 
-          old = "originalItem)"
-          new = "originalItem ?: Bundle())"
+      - name: Grant Gradle permissions
+        run: |
+          chmod +x mobile/android/gradlew
 
-          count = s.count(old)
-
-          if count != 2:
-              print("Found occurrences:", count)
-              raise SystemExit("Unexpected MusicModule.kt version. Stopping.")
-
-          s = s.replace(old, new)
-
-          if "import android.os.Bundle" not in s:
-              lines = s.splitlines()
-              package_index = next(
-                  i for i, line in enumerate(lines)
-                  if line.startswith("package ")
-              )
-              lines.insert(package_index + 1, "")
-              lines.insert(package_index + 2, "import android.os.Bundle")
-              s = "\n".join(lines) + "\n"
-
-          p.write_text(s)
-          print("Successfully fixed both Kotlin errors.")
-          PY
-
-      - name: Build APK
+      - name: Build debug APK
         working-directory: mobile/android
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: AURIX-APK
+          name: AURIX-debug-APK
           path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
