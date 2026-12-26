@@ -32,30 +32,33 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
           accept-android-sdk-licenses: true
 
       - name: Create React Native project
         working-directory: mobile
         run: |
-          npx --yes @react-native-community/cli@latest init AurixNative --version 0.79.6 --skip-install
-
+          npx --yes @react-native-community/cli@latest init AurixNative --version 0.81.5 --skip-install
           cp -R AurixNative/android ./android
           cp AurixNative/package.json ./package.json
           cp AurixNative/index.js ./index.js
           cp AurixNative/app.json ./app.json
           cp AurixNative/babel.config.js ./babel.config.js
           cp AurixNative/metro.config.js ./metro.config.js
-
           rm -rf AurixNative
-
-          sed -i 's/newArchEnabled=true/newArchEnabled=false/' android/gradle.properties
 
       - name: Install dependencies
         working-directory: mobile
         run: |
-          npm install
-          npm install @react-navigation/native @react-navigation/bottom-tabs react-native-safe-area-context react-native-screens react-native-track-player@4.1.2 axios
+          npm install --no-audit --no-fund
+          npm install --no-audit --no-fund \
+            @react-navigation/native \
+            @react-navigation/bottom-tabs \
+            react-native-safe-area-context \
+            react-native-screens@4.19.0 \
+            react-native-track-player \
+            axios
+          npm ls react-native react-native-screens @react-native/codegen
 
       - name: Build APK
         working-directory: mobile/android
