@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download project
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup Node.js
@@ -51,15 +51,15 @@ jobs:
         working-directory: mobile
         run: |
           npm install
-          npm install @react-navigation/native @react-navigation/bottom-tabs react-native-screens react-native-safe-area-context react-native-track-player axios
+          npm install @react-navigation/native @react-navigation/bottom-tabs react-native-safe-area-context react-native-track-player axios
 
-      - name: Build AURIX APK
+      - name: Build APK
         working-directory: mobile/android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Upload AURIX APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: AURIX-APK
