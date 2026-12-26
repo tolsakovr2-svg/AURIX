@@ -15,10 +15,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Download project
         uses: actions/checkout@v4
 
-      - name: Setup Node
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -35,24 +35,31 @@ jobs:
           packages: "platform-tools platforms;android-36 build-tools;36.0.0"
           accept-android-sdk-licenses: true
 
-      - name: Create Android project
+      - name: Create React Native project
         working-directory: mobile
         run: |
           npx --yes @react-native-community/cli@latest init AurixNative --version 0.81.5 --skip-install
           cp -R AurixNative/android ./android
+          cp AurixNative/package.json ./package.json
+          cp AurixNative/index.js ./index.js
+          cp AurixNative/app.json ./app.json
+          cp AurixNative/babel.config.js ./babel.config.js
+          cp AurixNative/metro.config.js ./metro.config.js
           rm -rf AurixNative
 
       - name: Install dependencies
         working-directory: mobile
-        run: npm install --no-audit --no-fund
+        run: |
+          npm install
+          npm install @react-navigation/native @react-navigation/bottom-tabs react-native-screens react-native-safe-area-context react-native-track-player axios
 
-      - name: Build APK
+      - name: Build AURIX APK
         working-directory: mobile/android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Upload APK
+      - name: Upload AURIX APK
         uses: actions/upload-artifact@v4
         with:
           name: AURIX-APK
