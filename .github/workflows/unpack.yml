@@ -14,10 +14,18 @@ jobs:
 
       - name: Extract project
         run: |
-          unzip -o AURIX_GitHub_Build.zip -d .
-          rm AURIX_GitHub_Build.zip
+          mkdir extracted
+          unzip -o AURIX_GitHub_Build.zip -d extracted
+          if [ -d extracted/AURIX ]; then
+            cp -a extracted/AURIX/. .
+          else
+            cp -a extracted/. .
+          fi
+          rm -rf extracted
+          rm -f AURIX_GitHub_Build.zip
+          rm -f .github/workflows/android.yml
 
-      - name: Save extracted files
+      - name: Save files
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
