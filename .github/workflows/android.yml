@@ -1,4 +1,3 @@
-
 name: Build AURIX Android APK
 
 on:
@@ -56,9 +55,34 @@ jobs:
             @react-navigation/bottom-tabs \
             react-native-safe-area-context \
             react-native-screens@4.19.0 \
-            react-native-track-player \
+            react-native-track-player@4.1.2 \
             axios
-          npm ls react-native react-native-screens @react-native/codegen
+
+      - name: Fix Track Player Kotlin compatibility
+        working-directory: mobile
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path("node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/module/MusicModule.kt")
+          s = p.read_text()
+
+          pattern = r'Arguments\.fromBundle\(([^()\n]*?\.originalItem)\)'
+          s, count = re.subn(
+              pattern,
+              r'\1?.let { Arguments.fromBundle(it) }',
+              s
+          )
+
+          if count != 2:
+              raise SystemExit(
+                  f"Expected 2 Track Player fixes, found {count}. Build stopped safely."
+              )
+
+          p.write_text(s)
+          print("Track Player Kotlin compatibility fixed:", count)
+          PY
 
       - name: Build APK
         working-directory: mobile/android
