@@ -1,3 +1,4 @@
+
 name: Build AURIX Android APK
 
 on:
@@ -58,30 +59,38 @@ jobs:
             react-native-track-player@4.1.2 \
             axios
 
-      - name: Fix Track Player Kotlin compatibility
+      - name: Fix Track Player Kotlin
         working-directory: mobile
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import re
 
           p = Path("node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/module/MusicModule.kt")
           s = p.read_text()
 
-          pattern = r'Arguments\.fromBundle\(([^()\n]*?\.originalItem)\)'
-          s, count = re.subn(
-              pattern,
-              r'\1?.let { Arguments.fromBundle(it) }',
-              s
-          )
+          old = "originalItem)"
+          new = "originalItem ?: Bundle())"
+
+          count = s.count(old)
 
           if count != 2:
-              raise SystemExit(
-                  f"Expected 2 Track Player fixes, found {count}. Build stopped safely."
+              print("Found occurrences:", count)
+              raise SystemExit("Unexpected MusicModule.kt version. Stopping.")
+
+          s = s.replace(old, new)
+
+          if "import android.os.Bundle" not in s:
+              lines = s.splitlines()
+              package_index = next(
+                  i for i, line in enumerate(lines)
+                  if line.startswith("package ")
               )
+              lines.insert(package_index + 1, "")
+              lines.insert(package_index + 2, "import android.os.Bundle")
+              s = "\n".join(lines) + "\n"
 
           p.write_text(s)
-          print("Track Player Kotlin compatibility fixed:", count)
+          print("Successfully fixed both Kotlin errors.")
           PY
 
       - name: Build APK
