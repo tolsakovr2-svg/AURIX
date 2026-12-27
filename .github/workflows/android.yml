@@ -168,7 +168,7 @@ jobs:
             @react-navigation/bottom-tabs \
             axios
 
-      - name: Configure Gradle JVM memory and Kotlin defaults
+      - name: Configure Gradle JVM memory and release debug signing
         shell: bash
         run: |
           set -euo pipefail
@@ -176,21 +176,9 @@ jobs:
           touch "$PROPS"
           grep -q "org.gradle.jvmargs=" "$PROPS" || echo "org.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" >> "$PROPS"
 
-          # Подпись release debug-ключом для установки APK напрямую со смартфона
           APP_GRADLE="mobile/android/app/build.gradle"
           if [ -f "$APP_GRADLE" ]; then
-            python3 - <<'PY'
-            from pathlib import Path
-            p = Path("mobile/android/app/build.gradle")
-            txt = p.read_text(encoding="utf-8")
-            if "signingConfig signingConfigs.debug" not in txt and "buildTypes {" in txt:
-                txt = txt.replace(
-                    "release {\n",
-                    "release {\n                signingConfig signingConfigs.debug\n",
-                    1,
-                )
-                p.write_text(txt, encoding="utf-8")
-            PY
+            python3 -c 'import pathlib, re; p = pathlib.Path("mobile/android/app/build.gradle"); t = p.read_text(encoding="utf-8"); t2, n = re.subn(r"(buildTypes\s*\{.*?release\s*\{)", r"\1\n            signingConfig signingConfigs.debug", t, count=1, flags=re.S); p.write_text(t2, encoding="utf-8") if ("signingConfig signingConfigs.debug" not in t and n) else None; print("signing_patched:", n)'
           fi
 
       - name: Patch MusicModule.kt for Kotlin Bundle nullability (multiline aware)
@@ -201,83 +189,86 @@ jobs:
           test -f "$FILE"
           cp -f "$FILE" "${FILE}.orig"
 
+          python3 -c 'import pathlib, re; p = pathlib.Path("mobile/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/module/MusicModule.kt"); s = p.read_text(encoding="utf-8"); s = s.replace("import android.os.Build", "import android.os.Bundle\nimport android.os.Build", 1) if ("import android.os.Bundle" not in s and "import android.os.Build" in s) else s; s = re.sub(r"(package [^\n]+\n)", r"\1import android.os.Bundle\n", s, count=1) if "import android.os.Bundle" not in s else s; p.write_text(s, encoding="utf-8")'
+
           python3 - <<'PY'
-          from pathlib import Path
-          import re
+from pathlib import Path
 
-          path = Path("mobile/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/module/MusicModule.kt")
-          src = path.read_text(encoding="utf-8")
+path = Path("mobile/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/module/MusicModule.kt")
+src = path.read_text(encoding="utf-8")
+edits = 0
 
-          if "import android.os.Bundle" not in src:
-              if "import android.os.Build" in src:
-                  src = src.replace("import android.os.Build", "import android.os.Bundle\nimport android.os.Build", 1)
-              else:
-                  src = re.sub(r"(package [^\n]+\n)", r"\1import android.os.Bundle\n", src, count=1)
+def patch_balanced_call(text: str, prefix: str):
+    count = 0
+    i = 0
+    out = []
+    n = len(text)
+    plen = len(prefix)
+    while i < n:
+        if text.startswith(prefix, i):
+            start = i + plen
+            depth = 1
+            j = start
+            while j < n and depth > 0:
+                if text[j] == "(":
+                    depth += 1
+                elif text[j] == ")":
+                    depth -= 1
+                j += 1
+            if depth == 0:
+                inner = text[start:j - 1]
+                stripped = inner.strip()
+                if stripped and not any(tok in stripped for tok in ("?:", "!!", ".let", "Bundle()")):
+                    out.append(f"{prefix}{stripped} ?: Bundle())")
+                    count += 1
+                    i = j
+                    continue
+        out.append(text[i])
+        i += 1
+    return "".join(out), count
 
-          edits = 0
+for call_prefix in ("Arguments.fromBundle(", "fromBundle("):
+    src, c = patch_balanced_call(src, call_prefix)
+    edits += c
 
-          def patch_balanced_call(text: str, prefix: str) -> tuple[str, int]:
-              count = 0
-              i = 0
-              out = []
-              n = len(text)
-              plen = len(prefix)
-              while i < n:
-                  if text.startswith(prefix, i):
-                      start = i + plen
-                      depth = 1
-                      j = start
-                      while j < n and depth > 0:
-                          if text[j] == "(":
-                              depth += 1
-                          elif text[j] == ")":
-                              depth -= 1
-                          j += 1
-                      if depth == 0:
-                          inner = text[start:j - 1]
-                          stripped = inner.strip()
-                          if stripped and not any(tok in stripped for tok in ("?:", "!!", ".let", "Bundle()")):
-                              out.append(f"{prefix}{stripped} ?: Bundle())")
-                              count += 1
-                              i = j
-                              continue
-                  out.append(text[i])
-                  i += 1
-              return "".join(out), count
-
-          for call_prefix in ("Arguments.fromBundle(", "fromBundle("):
-              src, c = patch_balanced_call(src, call_prefix)
-              edits += c
-
-          print(f"MusicModule.kt balanced edits: {edits}")
-          path.write_text(src, encoding="utf-8")
-          PY
+print(f"MusicModule.kt balanced edits: {edits}")
+path.write_text(src, encoding="utf-8")
+PY
 
           echo "=== Lines around 548 and 588 ==="
           nl -ba "$FILE" | sed -n '535,605p' || true
 
-      - name: Build Debug & Standalone Release APK
+      - name: Build Standalone Release APK
         working-directory: mobile/android
         shell: bash
         run: |
           set -euo pipefail
           chmod +x ./gradlew
+          rm -rf app/src/main/assets/index.android.bundle
           set +e
-          ./gradlew assembleDebug assembleRelease --stacktrace 2>&1 | tee /tmp/gradle.log
+          ./gradlew assembleRelease --stacktrace 2>&1 | tee /tmp/gradle.log
           rc=${PIPESTATUS[0]}
           set -e
           if [ "$rc" -ne 0 ]; then
             echo "=== Kotlin / Gradle / Bundle error lines ==="
-            grep -n -C 2 -E "e: file://|Unable to resolve module|MusicModule\.kt:[0-9]+:[0-9]+|Argument type mismatch|Unresolved reference|Manifest merger failed|FAILURE:" /tmp/gradle.log | head -n 80 || true
+            grep -n -C 2 -E "e: file://|Unable to resolve module|Duplicate resources|MusicModule\.kt:[0-9]+:[0-9]+|Argument type mismatch|Unresolved reference|Manifest merger failed|FAILURE:" /tmp/gradle.log | head -n 80 || true
             exit "$rc"
           fi
 
-      - name: Upload APK artifacts
+      - name: Verify JS bundle inside Release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$(find mobile/android/app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+          test -n "$APK"
+          echo "Checking $APK"
+          unzip -l "$APK" | grep -E "index\.android\.bundle|assets/" || true
+          unzip -l "$APK" | grep -q "index\.android\.bundle"
+
+      - name: Upload Release APK artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: aurix-apks
-          path: |
-            mobile/android/app/build/outputs/apk/debug/*.apk
-            mobile/android/app/build/outputs/apk/release/*.apk
+          name: aurix-release-apk
+          path: mobile/android/app/build/outputs/apk/release/*.apk
           if-no-files-found: warn
