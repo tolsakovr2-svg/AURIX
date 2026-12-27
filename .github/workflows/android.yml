@@ -1,92 +1,153 @@
-name: Build AURIX APK
+name: Build AURIX Android APK
 
 on:
   workflow_dispatch:
   push:
     branches:
       - main
-      - master
+    paths:
+      - "App.js"
+      - "src/**"
+      - "android/**"
+      - ".github/workflows/android.yml"
+
+permissions:
+  contents: read
 
 jobs:
-  build:
+  build-android:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout repository
+      - name: Checkout AURIX repo
         uses: actions/checkout@v4
+        with:
+          path: repo
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: "20"
 
-      - name: Setup Java
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: "17"
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: "11.0"
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
 
-      - name: Create React Native project
+      - name: Scaffold React Native 0.81.5 project
+        shell: bash
         run: |
-          npx @react-native-community/cli@latest init AurixNative \
-            --version 0.81.5 \
-            --skip-install
+          set -euo pipefail
+          npx --yes @react-native-community/cli@latest init AurixApp --version 0.81.5 --skip-install --directory mobile
+          test -f mobile/package.json
 
-          mkdir -p mobile
-          cp -R AurixNative/android mobile/
-          cp AurixNative/package.json mobile/
-          cp AurixNative/babel.config.js mobile/
-          cp AurixNative/metro.config.js mobile/
-          cp AurixNative/tsconfig.json mobile/ 2>/dev/null || true
-
-      - name: Copy AURIX source files
+      - name: Copy AURIX sources and optional Android overrides
+        shell: bash
         run: |
-          if [ -f App.js ]; then
-            cp App.js mobile/App.js
+          set -euo pipefail
+          test -f repo/App.js
+          test -d repo/src
+
+          cp -f repo/App.js mobile/App.js
+          rm -rf mobile/src
+          cp -r repo/src mobile/src
+
+          if [ -d repo/android ]; then
+            echo "Found repo/android; copying only app-level manifests/resources if present"
+            mkdir -p mobile/android/app/src/main
+            for rel in \
+              "app/src/main/AndroidManifest.xml" \
+              "app/src/main/res"
+            do
+              if [ -e "repo/android/$rel" ]; then
+                rm -rf "mobile/android/$rel"
+                cp -r "repo/android/$rel" "mobile/android/$rel"
+              fi
+            done
           fi
 
-          if [ -d src ]; then
-            cp -R src mobile/
-          fi
-
-      - name: Install dependencies
+      - name: Install dependencies with pinned versions
         working-directory: mobile
+        shell: bash
         run: |
-          npm install --no-audit --no-fund
-
-          npm install --save \
+          set -euo pipefail
+          npm install --no-audit --no-fund \
+            react-native-track-player@4.1.2 \
+            react-native-screens@4.19.0 \
+            react-native-safe-area-context \
             @react-navigation/native \
             @react-navigation/bottom-tabs \
-            react-native-safe-area-context \
-            react-native-screens@4.19.0 \
-            react-native-track-player@4.1.2 \
-            axios \
-            --no-audit --no-fund
+            axios
 
-      - name: Inspect Track Player Kotlin
+      - name: Inspect MusicModule.kt around lines 548 and 588
+        shell: bash
         run: |
-          FILE=$(find mobile/node_modules -name MusicModule.kt | head -n 1)
-
-          if [ -n "$FILE" ]; then
-            echo "Found: $FILE"
-            grep -n -C 4 "originalItem" "$FILE" || true
-            grep -n -C 3 "Bundle" "$FILE" || true
+          set -euo pipefail
+          FILE="mobile/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/module/MusicModule.kt"
+          if [ -f "$FILE" ]; then
+            nl -ba "$FILE" | sed -n '530,610p' || true
           else
             echo "MusicModule.kt not found"
           fi
 
-      - name: Grant Gradle permissions
-        run: chmod +x mobile/android/gradlew
+      - name: Context-aware patch for MusicModule.kt Bundle nullability
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
 
-      - name: Build debug APK
+          path = Path("mobile/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/module/MusicModule.kt")
+          if not path.exists():
+              raise SystemExit("MusicModule.kt missing")
+
+          src = path.read_text(encoding="utf-8")
+          original = src
+
+          if "import android.os.Bundle" not in src:
+              src = src.replace("import android.os.Build", "import android.os.Bundle\nimport android.os.Build", 1)
+
+          pattern = re.compile(r"Arguments\.fromBundle\(([^()\n]+)\)")
+
+          def repl(match: re.Match) -> str:
+              arg = match.group(1).strip()
+              if "?:" in arg or ".let" in arg or "Bundle()" in arg:
+                  return match.group(0)
+              if "originalItem" in arg or "bundle" in arg.lower():
+                  return f"Arguments.fromBundle({arg} ?: Bundle())"
+              return match.group(0)
+
+          src, count = pattern.subn(repl, src)
+          print(f"Patched Arguments.fromBundle occurrences: {count}")
+
+          if src != original:
+              path.write_text(src, encoding="utf-8")
+          PY
+
+      - name: Build Debug APK
         working-directory: mobile/android
-        run: ./gradlew assembleDebug --stacktrace
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew assembleDebug --stacktrace
 
-      - name: Upload APK
+      - name: Upload APK artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: AURIX-debug-APK
-          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          name: aurix-debug-apk
+          path: mobile/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: warn
