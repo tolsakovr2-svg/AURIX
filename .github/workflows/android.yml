@@ -7,7 +7,9 @@ on:
       - main
     paths:
       - "App.js"
+      - "App.tsx"
       - "src/**"
+      - "mobile/**"
       - "android/**"
       - ".github/workflows/android.yml"
 
@@ -90,23 +92,70 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -f repo/App.js
-          test -d repo/src
+          echo "=== Repository layout ==="
+          ls -la repo
+          find repo -maxdepth 3 -not -path '*/.*'
 
-          cp -f repo/App.js mobile/App.js
-          rm -rf mobile/src
-          cp -r repo/src mobile/src
+          APP_FILE=""
+          SRC_DIR=""
+          for candidate in \
+            "repo/App.js" \
+            "repo/App.tsx" \
+            "repo/mobile/App.js" \
+            "repo/mobile/App.tsx" \
+            "repo/src/App.js"
+          do
+            if [ -f "$candidate" ]; then
+              APP_FILE="$candidate"
+              break
+            fi
+          done
 
-          if [ -d repo/android ]; then
-            echo "Found repo/android; copying only app-level manifests/resources if present"
+          for candidate in \
+            "repo/src" \
+            "repo/mobile/src"
+          do
+            if [ -d "$candidate" ]; then
+              SRC_DIR="$candidate"
+              break
+            fi
+          done
+
+          echo "Detected APP_FILE=${APP_FILE:-<none>}"
+          echo "Detected SRC_DIR=${SRC_DIR:-<none>}"
+
+          if [ -z "$APP_FILE" ] && [ -z "$SRC_DIR" ]; then
+            echo "ERROR: Could not find App.js/App.tsx or src directory in repo"
+            exit 1
+          fi
+
+          if [ -n "$APP_FILE" ]; then
+            cp -f "$APP_FILE" "mobile/$(basename "$APP_FILE")"
+          fi
+
+          if [ -n "$SRC_DIR" ]; then
+            rm -rf mobile/src
+            cp -r "$SRC_DIR" mobile/src
+          fi
+
+          ANDROID_SRC=""
+          for candidate in "repo/android" "repo/mobile/android"; do
+            if [ -d "$candidate" ]; then
+              ANDROID_SRC="$candidate"
+              break
+            fi
+          done
+
+          if [ -n "$ANDROID_SRC" ]; then
+            echo "Found Android overrides at $ANDROID_SRC"
             mkdir -p mobile/android/app/src/main
             for rel in \
               "app/src/main/AndroidManifest.xml" \
               "app/src/main/res"
             do
-              if [ -e "repo/android/$rel" ]; then
+              if [ -e "$ANDROID_SRC/$rel" ]; then
                 rm -rf "mobile/android/$rel"
-                cp -r "repo/android/$rel" "mobile/android/$rel"
+                cp -r "$ANDROID_SRC/$rel" "mobile/android/$rel"
               fi
             done
           fi
