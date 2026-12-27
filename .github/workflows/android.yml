@@ -21,6 +21,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
+    env:
+      GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dkotlin.compiler.execution.strategy=in-process"
+
     steps:
       - name: Checkout AURIX repo
         uses: actions/checkout@v4
@@ -57,7 +60,6 @@ jobs:
           export ANDROID_HOME="$SDK_ROOT"
           export ANDROID_SDK_ROOT="$SDK_ROOT"
           echo "Using SDK_ROOT=$SDK_ROOT"
-          ls -la "$SDK_ROOT" "$SDK_ROOT/cmdline-tools" || true
 
           SDKMANAGER=""
           for candidate in \
@@ -88,7 +90,7 @@ jobs:
           npx --yes @react-native-community/cli@latest init AurixApp --version 0.81.5 --skip-install --directory mobile
           test -f mobile/package.json
 
-      - name: Copy AURIX sources and optional Android overrides
+      - name: Copy AURIX sources and optional Android res overrides
         shell: bash
         run: |
           set -euo pipefail
@@ -146,18 +148,11 @@ jobs:
             fi
           done
 
-          if [ -n "$ANDROID_SRC" ]; then
-            echo "Found Android overrides at $ANDROID_SRC"
+          if [ -n "$ANDROID_SRC" ] && [ -d "$ANDROID_SRC/app/src/main/res" ]; then
+            echo "Found Android res overrides at $ANDROID_SRC/app/src/main/res"
             mkdir -p mobile/android/app/src/main
-            for rel in \
-              "app/src/main/AndroidManifest.xml" \
-              "app/src/main/res"
-            do
-              if [ -e "$ANDROID_SRC/$rel" ]; then
-                rm -rf "mobile/android/$rel"
-                cp -r "$ANDROID_SRC/$rel" "mobile/android/$rel"
-              fi
-            done
+            rm -rf mobile/android/app/src/main/res
+            cp -r "$ANDROID_SRC/app/src/main/res" mobile/android/app/src/main/res
           fi
 
       - name: Install dependencies with pinned versions
@@ -173,51 +168,76 @@ jobs:
             @react-navigation/bottom-tabs \
             axios
 
-      - name: Inspect MusicModule.kt around lines 548 and 588
+      - name: Configure Gradle JVM memory and Kotlin defaults
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROPS="mobile/android/gradle.properties"
+          touch "$PROPS"
+          grep -q "org.gradle.jvmargs=" "$PROPS" || echo "org.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" >> "$PROPS"
+
+      - name: Patch MusicModule.kt for Kotlin Bundle nullability (multiline aware)
         shell: bash
         run: |
           set -euo pipefail
           FILE="mobile/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/module/MusicModule.kt"
-          if [ -f "$FILE" ]; then
-            nl -ba "$FILE" | sed -n '530,610p' || true
-          else
-            echo "MusicModule.kt not found"
-          fi
+          test -f "$FILE"
+          cp -f "$FILE" "${FILE}.orig"
 
-      - name: Context-aware patch for MusicModule.kt Bundle nullability
-        shell: bash
-        run: |
-          set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
           import re
 
           path = Path("mobile/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/module/MusicModule.kt")
-          if not path.exists():
-              raise SystemExit("MusicModule.kt missing")
-
           src = path.read_text(encoding="utf-8")
-          original = src
 
           if "import android.os.Bundle" not in src:
-              src = src.replace("import android.os.Build", "import android.os.Bundle\nimport android.os.Build", 1)
+              if "import android.os.Build" in src:
+                  src = src.replace("import android.os.Build", "import android.os.Bundle\nimport android.os.Build", 1)
+              else:
+                  src = re.sub(r"(package [^\n]+\n)", r"\1import android.os.Bundle\n", src, count=1)
 
-          pattern = re.compile(r"Arguments\.fromBundle\(([^()\n]+)\)")
+          edits = 0
 
-          def repl(match: re.Match) -> str:
-              arg = match.group(1).strip()
-              if "?:" in arg or ".let" in arg or "Bundle()" in arg:
-                  return match.group(0)
-              if "originalItem" in arg or "bundle" in arg.lower():
-                  return f"Arguments.fromBundle({arg} ?: Bundle())"
-              return match.group(0)
+          def patch_balanced_call(text: str, prefix: str) -> tuple[str, int]:
+              count = 0
+              i = 0
+              out = []
+              n = len(text)
+              plen = len(prefix)
+              while i < n:
+                  if text.startswith(prefix, i):
+                      start = i + plen
+                      depth = 1
+                      j = start
+                      while j < n and depth > 0:
+                          if text[j] == "(":
+                              depth += 1
+                          elif text[j] == ")":
+                              depth -= 1
+                          j += 1
+                      if depth == 0:
+                          inner = text[start:j - 1]
+                          stripped = inner.strip()
+                          if stripped and not any(tok in stripped for tok in ("?:", "!!", ".let", "Bundle()")):
+                              out.append(f"{prefix}{stripped} ?: Bundle())")
+                              count += 1
+                              i = j
+                              continue
+                  out.append(text[i])
+                  i += 1
+              return "".join(out), count
 
-          src, count = pattern.subn(repl, src)
-          print(f"Patched Arguments.fromBundle occurrences: {count}")
+          for call_prefix in ("Arguments.fromBundle(", "fromBundle("):
+              src, c = patch_balanced_call(src, call_prefix)
+              edits += c
 
-          if src != original:
-              path.write_text(src, encoding="utf-8")
+          print(f"MusicModule.kt balanced edits: {edits}")
+          path.write_text(src, encoding="utf-8")
           PY
+
+          echo "=== Lines around 548 and 588 ==="
+          nl -ba "$FILE" | sed -n '535,605p' || true
 
       - name: Build Debug APK
         working-directory: mobile/android
@@ -225,7 +245,15 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x ./gradlew
-          ./gradlew assembleDebug --stacktrace
+          set +e
+          ./gradlew assembleDebug --stacktrace 2>&1 | tee /tmp/gradle.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            echo "=== Kotlin / Gradle error lines ==="
+            grep -n -C 2 -E "e: file://|MusicModule\.kt:[0-9]+:[0-9]+|Argument type mismatch|Unresolved reference|Manifest merger failed|FAILURE:" /tmp/gradle.log | head -n 80 || true
+            exit "$rc"
+          fi
 
       - name: Upload APK artifact
         if: always()
