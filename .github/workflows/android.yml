@@ -176,6 +176,23 @@ jobs:
           touch "$PROPS"
           grep -q "org.gradle.jvmargs=" "$PROPS" || echo "org.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" >> "$PROPS"
 
+          # Подпись release debug-ключом для установки APK напрямую со смартфона
+          APP_GRADLE="mobile/android/app/build.gradle"
+          if [ -f "$APP_GRADLE" ]; then
+            python3 - <<'PY'
+            from pathlib import Path
+            p = Path("mobile/android/app/build.gradle")
+            txt = p.read_text(encoding="utf-8")
+            if "signingConfig signingConfigs.debug" not in txt and "buildTypes {" in txt:
+                txt = txt.replace(
+                    "release {\n",
+                    "release {\n                signingConfig signingConfigs.debug\n",
+                    1,
+                )
+                p.write_text(txt, encoding="utf-8")
+            PY
+          fi
+
       - name: Patch MusicModule.kt for Kotlin Bundle nullability (multiline aware)
         shell: bash
         run: |
@@ -239,26 +256,28 @@ jobs:
           echo "=== Lines around 548 and 588 ==="
           nl -ba "$FILE" | sed -n '535,605p' || true
 
-      - name: Build Debug APK
+      - name: Build Debug & Standalone Release APK
         working-directory: mobile/android
         shell: bash
         run: |
           set -euo pipefail
           chmod +x ./gradlew
           set +e
-          ./gradlew assembleDebug --stacktrace 2>&1 | tee /tmp/gradle.log
+          ./gradlew assembleDebug assembleRelease --stacktrace 2>&1 | tee /tmp/gradle.log
           rc=${PIPESTATUS[0]}
           set -e
           if [ "$rc" -ne 0 ]; then
-            echo "=== Kotlin / Gradle error lines ==="
-            grep -n -C 2 -E "e: file://|MusicModule\.kt:[0-9]+:[0-9]+|Argument type mismatch|Unresolved reference|Manifest merger failed|FAILURE:" /tmp/gradle.log | head -n 80 || true
+            echo "=== Kotlin / Gradle / Bundle error lines ==="
+            grep -n -C 2 -E "e: file://|Unable to resolve module|MusicModule\.kt:[0-9]+:[0-9]+|Argument type mismatch|Unresolved reference|Manifest merger failed|FAILURE:" /tmp/gradle.log | head -n 80 || true
             exit "$rc"
           fi
 
-      - name: Upload APK artifact
+      - name: Upload APK artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: aurix-debug-apk
-          path: mobile/android/app/build/outputs/apk/debug/*.apk
+          name: aurix-apks
+          path: |
+            mobile/android/app/build/outputs/apk/debug/*.apk
+            mobile/android/app/build/outputs/apk/release/*.apk
           if-no-files-found: warn
